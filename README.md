@@ -33,8 +33,10 @@ runtime. It is specific to Debian-style systems. Preparation needs network
 access; no calculator is required to compile or display help.
 
 The build directory contains a pristine upstream Git cache. Each build extracts
-the pinned revision into a separate source directory and applies the patches
-there. Repeated builds leave the Git cache clean. If the cache has local edits,
+the pinned revision into a new temporary source directory and applies the patches
+there. It also creates fresh object files. The temporary work directory is
+removed when the build exits; older generated files cannot enter a new build.
+Repeated builds leave the Git cache clean. If the cache has local edits,
 the build stops so you can preserve them.
 
 ## Commands
@@ -108,6 +110,8 @@ python3 -m unittest discover -s tests -v
 The tests compare SHA-256 against Python's standard library, validate synthetic
 package metadata, reject changed/missing/unlisted payloads and compressed
 archives, distinguish non-packages, and exercise help without USB access.
+After an initial build, a fresh offline fixture build also checks that stale
+generated source and object files are neither used nor removed.
 They use no vendor OS images or personal documents.
 
 The public edition builds on Debian 13 amd64. Historical hardware testing

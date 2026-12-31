@@ -10,7 +10,6 @@ LIBNSPIRE_COMMIT=7d7d962ca49ff9017f6f146336c51ef7f2edf4e0
 here=$(cd "$(dirname "$0")" && pwd)
 build=$here/build
 upstream=$build/libnspire
-L=$build/libnspire-src
 mkdir -p "$build"
 
 if [ ! -d "$upstream" ]; then
@@ -21,6 +20,11 @@ if [ -n "$(git -C "$upstream" status --porcelain)" ]; then
 	echo "The libnspire Git cache has local changes; preserve them before building." >&2
 	exit 1
 fi
+# Never reuse generated files or objects from an earlier revision. Only clean
+# the directory created by this invocation, not existing user/cache files.
+work=$(mktemp -d "$build/work.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+L=$work/libnspire-src
 mkdir -p "$L"
 git -C "$upstream" archive "$LIBNSPIRE_COMMIT" | tar -xf - -C "$L"
 for p in "$here"/patches/*.patch; do
@@ -55,7 +59,7 @@ else
 fi
 
 inc="-I$L -I$L/src -I$L/src/api $usb_cflags -DHAVE_CONFIG_H"
-objs=$build/obj
+objs=$work/obj
 mkdir -p "$objs"
 for f in "$L"/src/*.c "$L"/src/services/*.c; do
 	gcc -O2 -w $inc -c "$f" -o "$objs/$(basename "${f%.c}").o"

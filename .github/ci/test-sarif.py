@@ -1,4 +1,5 @@
 import json
+import hashlib
 from pathlib import Path
 import runpy
 import tempfile
@@ -50,6 +51,44 @@ class Gates(unittest.TestCase):
         doc["runs"][0]["invocations"] = [{"executionSuccessful": False}]
         with self.assertRaises(ValueError):
             self.scan(doc)
+
+    def test_exact_reviewed_path_and_immutable_source(self):
+        root = self.folder / "src"
+        root.mkdir()
+        src = root / "nsptool.c"
+        src.write_bytes(b"operator chosen path")
+        baseline = root / "review.json"
+        entry = dict(path="nsptool.c", rule="cpp/path-injection", line=5,
+                     file_sha256=hashlib.sha256(src.read_bytes()).hexdigest())
+        baseline.write_text(json.dumps([entry]))
+        doc = self.report("8.0")
+        run = doc["runs"][0]
+        run["tool"]["extensions"][0]["rules"][0]["id"] = entry["rule"]
+        result = {"ruleId": entry["rule"], "level": "warning",
+                  "locations": [{"physicalLocation": {
+                      "artifactLocation": {"uri": entry["path"]},
+                      "region": {"startLine": entry["line"]}}}]}
+        run["results"] = [result]
+        report = self.folder / "result.sarif"
+        def scan():
+            report.write_text(json.dumps(doc))
+            SARIF(self.folder, root, baseline)
+        scan()
+        run["results"] = [result, result]
+        with self.assertRaises(ValueError):
+            scan()
+        run["results"] = [result]
+        result["locations"][0]["physicalLocation"]["region"]["startLine"] += 1
+        with self.assertRaises(ValueError):
+            scan()
+        result["locations"][0]["physicalLocation"]["region"]["startLine"] -= 1
+        result["level"] = "error"
+        with self.assertRaises(ValueError):
+            scan()
+        result["level"] = "warning"
+        src.write_bytes(b"changed source")
+        with self.assertRaises(ValueError):
+            scan()
 
 
 if __name__ == "__main__":

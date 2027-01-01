@@ -135,3 +135,5 @@ not imply vendor endorsement.
 ## CI security checks
 
 Pull requests and pushes run a checksum-verified, redacted Gitleaks scan of the tracked snapshot (not Git history), and CodeQL with a fail-closed high-severity/error gate. Third-party Actions are pinned to commit SHAs. CodeQL traces the native build, including the pinned libnspire source. There is no package-manager lock/advisory graph for the C sources; runner OS and external Git dependency advisory completeness is not established. Native tests operate without calculator access.
+
+Downloaded files are restricted to the owner (mode 0600); new backup directories use mode 0700. The tool refuses symbolic links, multiply linked files, and non-regular output files.

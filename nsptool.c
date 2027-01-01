@@ -6,6 +6,8 @@
 #include <time.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <nspire.h>
 #include "ospkg.h"
 
@@ -221,8 +223,19 @@ static int fetch(nspire_handle_t *h, const char *remote, uint8_t **out, size_t *
 }
 
 static int write_file(const char *path, const void *buf, size_t size) {
-	FILE *f = fopen(path, "wb");
-	if (!f) { perror(path); return 1; }
+	/* Downloads may contain personal documents. Refuse symbolic links and
+	 * special files, and restrict permissions before writing any bytes. */
+	int fd = open(path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
+	if (fd < 0) { perror(path); return 1; }
+	struct stat st;
+	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
+	    fchmod(fd, 0600) < 0 || ftruncate(fd, 0) < 0) {
+		fprintf(stderr, "%s: cannot prepare private regular output file\n", path);
+		close(fd);
+		return 1;
+	}
+	FILE *f = fdopen(fd, "wb");
+	if (!f) { perror(path); close(fd); return 1; }
 	int bad = fwrite(buf, 1, size, f) != size;
 	if (fclose(f) || bad) { perror(path); return 1; }
 	return 0;
@@ -264,7 +277,7 @@ static void backup_dir(nspire_handle_t *h, const char *remote, const char *local
 		snprintf(lpath, sizeof(lpath), "%s/%s", local, name);
 
 		if (d->items[n].type == NSPIRE_DIR) {
-			if (mkdir(lpath, 0755) && errno != EEXIST) {
+			if (mkdir(lpath, 0700) && errno != EEXIST) {
 				perror(lpath);
 				st->errors++;
 				continue;
@@ -296,10 +309,15 @@ static int backup(nspire_handle_t *h, const char *dir) {
 	char name[64];
 	if (!dir) {
 		time_t now = time(NULL);
-		strftime(name, sizeof(name), "nspire-backup-%Y%m%d-%H%M%S", localtime(&now));
+		struct tm local;
+		if (now == (time_t)-1 || !localtime_r(&now, &local) ||
+		    !strftime(name, sizeof(name), "nspire-backup-%Y%m%d-%H%M%S", &local)) {
+			fprintf(stderr, "Cannot generate a backup directory name.\n");
+			return 1;
+		}
 		dir = name;
 	}
-	if (mkdir(dir, 0755)) {
+	if (mkdir(dir, 0700)) {
 		if (errno == EEXIST)
 			fprintf(stderr, "%s already exists; choose a new folder.\n", dir);
 		else

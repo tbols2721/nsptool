@@ -40,6 +40,11 @@ def sarif(folder):
                 result_count += 1
                 if (rules[rule] is not None and rules[rule] >= 7) or result.get("level") == "error":
                     high += 1
+                    for location in result.get("locations", []):
+                        physical = location.get("physicalLocation", {})
+                        path = physical.get("artifactLocation", {}).get("uri", "?")
+                        line = physical.get("region", {}).get("startLine", "?")
+                        print(f"Blocking rule {rule} at {path}:{line}")
             runs += 1
     require(runs, "missing CodeQL run")
     print(f"CodeQL: {runs} runs; {result_count} reported results; {high} blocking.")

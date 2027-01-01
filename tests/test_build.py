@@ -27,7 +27,7 @@ class BuildTests(unittest.TestCase):
                             str(build / "libnspire")], check=True)
             usbdev = ROOT / "build" / "usbdev"
             if usbdev.is_dir():
-                shutil.copytree(usbdev, build / "usbdev")
+                shutil.copytree(usbdev, build / "usbdev", symlinks=True)
             source = build / "libnspire-src" / "src"
             source.mkdir(parents=True)
             stale_source = source / "obsolete_test.c"

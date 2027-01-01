@@ -131,3 +131,7 @@ this repository does not redistribute that release or TI OS packages.
 Project source is licensed under [GNU GPL version 3](LICENSE), consistent with
 the linked libnspire code. Product names identify compatible hardware and do
 not imply vendor endorsement.
+
+## CI security checks
+
+Pull requests and pushes run a checksum-verified, redacted Gitleaks scan of the tracked snapshot (not Git history), and CodeQL with a fail-closed high-severity/error gate. Third-party Actions are pinned to commit SHAs. CodeQL traces the native build, including the pinned libnspire source. There is no package-manager lock/advisory graph for the C sources; runner OS and external Git dependency advisory completeness is not established. Native tests operate without calculator access.

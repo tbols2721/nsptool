@@ -7,12 +7,42 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Scan tracked snapshot for secrets (redacted)
+        run: bash .github/ci/secret-scan.sh
+      - name: Self-test static scanner gate
+        run: python3 .github/ci/test-sarif.py
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y build-essential git pkg-config libusb-1.0-0-dev python3
       - name: Check shell syntax and build
         run: bash -n build.sh ndless.sh && ./build.sh
       - name: Run hardware-free checks
         run: python3 -m unittest discover -s tests -v
+  static:
+    name: CodeQL source analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          languages: c-cpp
+          build-mode: manual
+          tools: linked
+          queries: security-extended
+      - name: Prepare pinned libnspire and perform a traced build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git pkg-config libusb-1.0-0-dev
+          ./build.sh
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          output: ${{ runner.temp }}/codeql-results
+          upload: never
+          upload-database: false
+      - name: Reject high-severity or error-level findings
+        run: python3 .github/ci/check-sarif.py "$RUNNER_TEMP/codeql-results"

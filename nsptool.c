@@ -6,6 +6,8 @@
 #include <time.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <nspire.h>
 #include "ospkg.h"
 
@@ -220,12 +222,84 @@ static int fetch(nspire_handle_t *h, const char *remote, uint8_t **out, size_t *
 	return -NSPIRE_ERR_INVALID;
 }
 
-static int write_file(const char *path, const void *buf, size_t size) {
-	FILE *f = fopen(path, "wb");
-	if (!f) { perror(path); return 1; }
+static int write_file_at(int parent, const char *path, const void *buf, size_t size, int exclusive) {
+	/* Downloads may contain personal documents. Refuse symbolic links and
+	 * special files, and restrict permissions before writing any bytes. */
+	int fd = openat(parent, path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK |
+	                (exclusive ? O_EXCL : 0), 0600);
+	if (fd < 0) { perror(path); return 1; }
+	struct stat st;
+	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
+	    fchmod(fd, 0600) < 0 || ftruncate(fd, 0) < 0) {
+		fprintf(stderr, "%s: cannot prepare private regular output file\n", path);
+		close(fd);
+		return 1;
+	}
+	FILE *f = fdopen(fd, "wb");
+	if (!f) { perror(path); close(fd); return 1; }
 	int bad = fwrite(buf, 1, size, f) != size;
 	if (fclose(f) || bad) { perror(path); return 1; }
 	return 0;
+}
+
+/* Resolve operator-selected parent directories without following symlinks.
+ * The final component is used relative to the returned directory descriptor. */
+static int open_parent(const char *path, char **storage, char **leaf) {
+	if (!path || !*path) { errno = EINVAL; return -1; }
+	*storage = strdup(path);
+	if (!*storage) return -1;
+	char *cursor = *storage;
+	int fd = open(path[0] == '/' ? "/" : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0) goto bad;
+	while (*cursor == '/') cursor++;
+	for (;;) {
+		char *slash = strchr(cursor, '/');
+		if (!slash) break;
+		*slash = '\0';
+		if (*cursor) {
+			int next = openat(fd, cursor, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+			close(fd);
+			fd = next;
+			if (fd < 0) goto bad;
+		}
+		cursor = slash + 1;
+		while (*cursor == '/') cursor++;
+	}
+	if (!*cursor || !strcmp(cursor, ".") || !strcmp(cursor, "..")) {
+		close(fd);
+		errno = EINVAL;
+		goto bad;
+	}
+	*leaf = cursor;
+	return fd;
+bad:
+	free(*storage);
+	*storage = NULL;
+	return -1;
+}
+
+static int write_file(const char *path, const void *buf, size_t size) {
+	char *storage, *leaf;
+	int parent = open_parent(path, &storage, &leaf);
+	if (parent < 0) { perror(path); return 1; }
+	int ret = write_file_at(parent, leaf, buf, size, 0);
+	close(parent);
+	free(storage);
+	return ret;
+}
+
+/* A backup only creates new entries, never reuses an existing directory. */
+static int new_directory(int parent, const char *name) {
+	if (mkdirat(parent, name, 0700)) return -1;
+	return openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+}
+
+static int remote_path(char *out, size_t cap, const char *parent, const char *name) {
+	if (!parent || !*parent || !name || !*name || !strcmp(name, ".") ||
+	    !strcmp(name, "..") || strchr(name, '/')) return 1;
+	int n = snprintf(out, cap, "%s%s%s", parent,
+	                 parent[strlen(parent) - 1] == '/' ? "" : "/", name);
+	return n < 0 || (size_t)n >= cap;
 }
 
 static int get(nspire_handle_t *h, const char *remote, const char *local) {
@@ -241,7 +315,7 @@ static int get(nspire_handle_t *h, const char *remote, const char *local) {
 
 struct backup_stats { unsigned files, errors; size_t bytes; };
 
-static void backup_dir(nspire_handle_t *h, const char *remote, const char *local,
+static void backup_dir(nspire_handle_t *h, const char *remote, int local,
                        struct backup_stats *st) {
 	struct nspire_dir_info *d;
 	int ret = nspire_dirlist(h, remote, &d);
@@ -252,24 +326,21 @@ static void backup_dir(nspire_handle_t *h, const char *remote, const char *local
 	}
 	for (unsigned long n = 0; n < d->num; n++) {
 		const char *name = d->items[n].name;
-		/* Names become local paths, so never let one escape the backup dir. */
-		if (!strcmp(name, ".") || !strcmp(name, "..") || strchr(name, '/')) {
-			fprintf(stderr, "skipping unsafe name %s in %s\n", name, remote);
+		char rpath[1024];
+		if (remote_path(rpath, sizeof(rpath), remote, name)) {
+			fprintf(stderr, "skipping invalid or overlong backup path in %s\n", remote);
 			st->errors++;
 			continue;
 		}
-		char rpath[1024], lpath[4096];
-		snprintf(rpath, sizeof(rpath), "%s%s%s", remote,
-		         remote[strlen(remote) - 1] == '/' ? "" : "/", name);
-		snprintf(lpath, sizeof(lpath), "%s/%s", local, name);
-
 		if (d->items[n].type == NSPIRE_DIR) {
-			if (mkdir(lpath, 0755) && errno != EEXIST) {
-				perror(lpath);
+			int child = new_directory(local, name);
+			if (child < 0) {
+				perror(name);
 				st->errors++;
 				continue;
 			}
-			backup_dir(h, rpath, lpath, st);
+			backup_dir(h, rpath, child, st);
+			close(child);
 			continue;
 		}
 
@@ -280,7 +351,7 @@ static void backup_dir(nspire_handle_t *h, const char *remote, const char *local
 			st->errors++;
 			continue;
 		}
-		if (write_file(lpath, buf, size)) {
+		if (write_file_at(local, name, buf, size, 1)) {
 			st->errors++;
 		} else {
 			printf("  %s (%zu bytes)\n", rpath, size);
@@ -296,10 +367,21 @@ static int backup(nspire_handle_t *h, const char *dir) {
 	char name[64];
 	if (!dir) {
 		time_t now = time(NULL);
-		strftime(name, sizeof(name), "nspire-backup-%Y%m%d-%H%M%S", localtime(&now));
+		struct tm local;
+		if (now == (time_t)-1 || !localtime_r(&now, &local) ||
+		    !strftime(name, sizeof(name), "nspire-backup-%Y%m%d-%H%M%S", &local)) {
+			fprintf(stderr, "Cannot generate a backup directory name.\n");
+			return 1;
+		}
 		dir = name;
 	}
-	if (mkdir(dir, 0755)) {
+	char *storage, *leaf;
+	int parent = open_parent(dir, &storage, &leaf);
+	if (parent < 0) { perror(dir); return 1; }
+	int root = new_directory(parent, leaf);
+	close(parent);
+	free(storage);
+	if (root < 0) {
 		if (errno == EEXIST)
 			fprintf(stderr, "%s already exists; choose a new folder.\n", dir);
 		else
@@ -308,7 +390,8 @@ static int backup(nspire_handle_t *h, const char *dir) {
 	}
 	printf("Backing up My Documents to %s/\n", dir);
 	struct backup_stats st = {0};
-	backup_dir(h, "/", dir, &st);
+	backup_dir(h, "/", root, &st);
+	close(root);
 	printf("Backed up %u files (%zu bytes) to %s/", st.files, st.bytes, dir);
 	if (st.errors) {
 		printf(" with %u ERRORS; see messages above.\n", st.errors);

@@ -1,0 +1,16 @@
+[
+  {
+    "path": "nsptool.c",
+    "rule": "cpp/path-injection",
+    "line": 453,
+    "file_sha256": "6cf9b288db73a1ca58779b1fe043e0f360938a1c4fc0bcc61b561514cc5f99de",
+    "reason": "put <local> <remote> intentionally reads the operator-selected local input file."
+  },
+  {
+    "path": "nsptool.c",
+    "rule": "cpp/path-injection",
+    "line": 459,
+    "file_sha256": "6cf9b288db73a1ca58779b1fe043e0f360938a1c4fc0bcc61b561514cc5f99de",
+    "reason": "osinstall <file> intentionally reads the operator-selected local OS image; preflight and confirmation precede transfer."
+  }
+]
